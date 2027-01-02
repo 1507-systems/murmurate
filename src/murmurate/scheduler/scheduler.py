@@ -221,13 +221,23 @@ class Scheduler:
             # --- Execute the session ---
             try:
                 # Log session start — DB signature: (session_id, persona, plugin, transport, machine)
-                await self._db.log_session_start(
+                # The insert itself enforces the hourly cap atomically against
+                # the shared state database (another process may have taken
+                # the last slot since the check above).
+                started = await self._db.log_session_start(
                     session.session_id,
                     persona.name,
                     plugin.name,
                     transport_type.value,
                     self._machine_id,
+                    max_in_window=self._hourly_cap(),
+                    window_seconds=_WINDOW_S,
                 )
+                if started is False:
+                    logger.info("Hourly session cap reached in the state database; not starting")
+                    if self._session_starts:
+                        self._session_starts.pop()
+                    continue
 
                 # Notify SSE clients that a new session has begun
                 if self._event_bus:

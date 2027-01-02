@@ -157,19 +157,45 @@ class StateDB:
         plugin_name: str,
         transport_type: str,
         machine_id: str,
-    ) -> None:
-        """Insert a new session row with status='running' and started_at=now."""
-        await self._execute(
+        max_in_window: int | None = None,
+        window_seconds: float = 3600.0,
+    ) -> bool:
+        """Insert a new session row with status='running' and started_at=now.
+
+        When *max_in_window* is given, the row is inserted only if fewer than
+        that many sessions started within the last *window_seconds*. The count
+        and the insert are one SQL statement, so two processes sharing the
+        database cannot both take the last slot. Returns True if the row was
+        inserted, False if the cap refused it.
+        """
+        from datetime import timedelta
+        if max_in_window is None:
+            await self._execute(
+                """
+                INSERT INTO sessions
+                    (id, persona_name, plugin_name, transport_type,
+                     machine_id, started_at, status)
+                VALUES (?, ?, ?, ?, ?, ?, 'running')
+                """,
+                (session_id, persona_name, plugin_name, transport_type,
+                 machine_id, _now_iso()),
+                commit=True,
+            )
+            return True
+        threshold = (datetime.now(UTC) - timedelta(seconds=window_seconds)).isoformat()
+        cursor = await self._execute(
             """
             INSERT INTO sessions
                 (id, persona_name, plugin_name, transport_type,
                  machine_id, started_at, status)
-            VALUES (?, ?, ?, ?, ?, ?, 'running')
+            SELECT ?, ?, ?, ?, ?, ?, 'running'
+            WHERE (SELECT COUNT(*) FROM sessions WHERE started_at >= ?) < ?
             """,
             (session_id, persona_name, plugin_name, transport_type,
-             machine_id, _now_iso()),
+             machine_id, _now_iso(), threshold, max_in_window),
             commit=True,
         )
+        return cursor.rowcount == 1
 
     async def log_session_complete(
         self,

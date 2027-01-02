@@ -210,3 +210,14 @@ async def test_get_recent_session_ages_only_returns_last_window(db):
         commit=True,
     )
     assert await db.get_recent_session_ages(3600.0) == []
+
+
+@pytest.mark.asyncio
+async def test_log_session_start_cap_is_enforced_atomically(db):
+    """With max_in_window set, only that many rows can be inserted in the window."""
+    results = [
+        await db.log_session_start(f"c{i}", "p", "plug", "http", "m", max_in_window=2)
+        for i in range(4)
+    ]
+    assert results == [True, True, False, False]
+    assert len(await db.get_recent_session_ages(3600.0)) == 2
