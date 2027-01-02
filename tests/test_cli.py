@@ -296,3 +296,16 @@ def test_start_api_wildcard_bind_does_not_auto_generate_token(runner, tmp_path):
     )
     assert result.exit_code != 0
     assert not (tmp_path / "api_token").exists()
+
+
+def test_run_refuses_when_daemon_pid_file_is_live(runner, tmp_path, monkeypatch):
+    """A foreground `run` must not start while the daemon is running (doubles the rate)."""
+    called = []
+    monkeypatch.setattr("murmurate.cli.asyncio.run", lambda coro: (called.append(1), coro.close()))
+    monkeypatch.setattr(
+        "murmurate.daemon.lifecycle.check_already_running", lambda pid_file: True
+    )
+    result = runner.invoke(cli, ["run", "-n", "1", "--config-dir", str(tmp_path)])
+    assert result.exit_code == 1
+    assert "already running" in result.output
+    assert not called

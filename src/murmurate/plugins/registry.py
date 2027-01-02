@@ -45,7 +45,10 @@ BUNDLED_PLUGINS: list[str] = [
 class PluginRegistry:
     """Discovers, manages, and tracks health of site plugins."""
 
-    def __init__(self) -> None:
+    def __init__(self, allow_site_rule_conflicts: bool = False) -> None:
+        # When False (the default), plugins that declare a site_rules_conflict
+        # are never returned by get_enabled(). Opt-in only.
+        self._allow_site_rule_conflicts = allow_site_rule_conflicts
         # Primary plugin store: name -> instance
         self._plugins: dict[str, SitePlugin] = {}
         # Consecutive failure counts per plugin name
@@ -182,9 +185,17 @@ class PluginRegistry:
             if enabled_names is not None and name not in enabled_names:
                 continue
 
+            if self._conflicts_with_site_rules(plugin):
+                continue
+
             result.append(plugin)
 
         return result
+
+    def _conflicts_with_site_rules(self, plugin: SitePlugin) -> bool:
+        """True if the plugin declares a site-rule conflict and the opt-in flag is off."""
+        reason = getattr(plugin, "site_rules_conflict", "")
+        return bool(reason) and not self._allow_site_rule_conflicts
 
     def get_plugin(self, name: str) -> SitePlugin | None:
         """Return the plugin instance for the given name, or None."""
@@ -207,7 +218,8 @@ class PluginRegistry:
             "domains": plugin.domains,
             "preferred_transport": plugin.preferred_transport.value,
             "rate_limit_rpm": plugin.rate_limit_rpm,
-            "enabled": name not in self._disabled,
+            "enabled": name not in self._disabled and not self._conflicts_with_site_rules(plugin),
+            "site_rules_conflict": getattr(plugin, "site_rules_conflict", "") or None,
             "consecutive_failures": self._failure_counts.get(name, 0),
         }
 

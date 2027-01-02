@@ -33,6 +33,7 @@ import logging
 import random
 
 from murmurate.models import FingerprintProfile
+from murmurate.transport.http import BlockedError, is_block_page
 from murmurate.transport.pool import BrowserPool
 
 logger = logging.getLogger(__name__)
@@ -91,7 +92,10 @@ class BrowserTransport:
             await ctx.add_init_script(script=init_script)
 
             page = await ctx.new_page()
-            await page.goto(url)
+            response = await page.goto(url)
+            status = getattr(response, "status", 200)
+            if not isinstance(status, int):
+                status = 200
 
             # Simulate basic human interaction — prevents trivial bot detection
             # heuristics based on zero scroll / zero mouse movement.
@@ -109,6 +113,10 @@ class BrowserTransport:
 
         # Always release on the happy path too
         await self._pool.release(pooled)
+
+        # Stop on any block page rather than carrying on against the site
+        if is_block_page(status, html):
+            raise BlockedError(url, status)
         return html
 
     # ------------------------------------------------------------------

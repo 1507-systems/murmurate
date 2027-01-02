@@ -190,6 +190,11 @@ class YouTubePlugin(SitePlugin):
     actual video content.
     """
 
+    # Disabled by default: robots.txt disallows /results for automated clients, and the terms of service prohibit access by automated means.
+    site_rules_conflict = (
+        "robots.txt disallows /results for automated clients, and the terms of service prohibit access by automated means."
+    )
+
     @property
     def name(self) -> str:
         return "youtube"

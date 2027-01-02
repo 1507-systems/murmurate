@@ -114,6 +114,12 @@ def run(sessions, config_dir, log_format):
     config = load_config(config_path)
     setup_logging(log_file=None, level="INFO", json_format=(log_format == "json"))
 
+    # A second runner would double the hourly session rate; refuse while the daemon runs.
+    from murmurate.daemon.lifecycle import check_already_running
+    if check_already_running(config_path / "murmurate.pid"):
+        click.echo("Daemon already running. Use 'murmurate stop' first.")
+        sys.exit(1)
+
     asyncio.run(_run_sessions(config, config_path, sessions))
 
 
@@ -205,7 +211,9 @@ async def _run_with_api(config, config_dir: Path, host: str, port: int, token: s
 
     personas = load_all_personas(config_dir / "personas")
 
-    registry = PluginRegistry()
+    registry = PluginRegistry(
+        allow_site_rule_conflicts=config.plugin.allow_site_rule_conflicts
+    )
     registry.load_bundled()
     registry.load_user_plugins(config_dir / "plugins")
 
@@ -296,7 +304,9 @@ async def _run_sessions(config, config_dir: Path, max_sessions: int | None) -> N
         click.echo("No personas found. Use 'murmurate personas add' to create one.")
         return
 
-    registry = PluginRegistry()
+    registry = PluginRegistry(
+        allow_site_rule_conflicts=config.plugin.allow_site_rule_conflicts
+    )
     registry.load_bundled()
     registry.load_user_plugins(config_dir / "plugins")
 
@@ -383,7 +393,9 @@ async def _run_api_only(config, config_dir: Path, host: str, port: int, token: s
     db = StateDB(config_dir / "state.db")
     await db.initialize()
 
-    registry = PluginRegistry()
+    registry = PluginRegistry(
+        allow_site_rule_conflicts=config.plugin.allow_site_rule_conflicts
+    )
     registry.load_bundled()
     registry.load_user_plugins(config_dir / "plugins")
 
@@ -577,11 +589,16 @@ def plugins_list():
 
 @plugins.command("info")
 @click.argument("name")
-def plugins_info(name):
+@click.option("--config-dir", type=click.Path(exists=False), default=None)
+def plugins_info(name, config_dir):
     """Show plugin details."""
+    from murmurate.config import load_config, resolve_config_dir
     from murmurate.plugins.registry import PluginRegistry
 
-    registry = PluginRegistry()
+    config = load_config(resolve_config_dir(Path(config_dir) if config_dir else None))
+    registry = PluginRegistry(
+        allow_site_rule_conflicts=config.plugin.allow_site_rule_conflicts
+    )
     registry.load_bundled()
 
     info = registry.get_plugin_info(name)

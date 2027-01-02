@@ -34,6 +34,37 @@ import aiohttp
 from murmurate.models import FingerprintProfile
 
 # ---------------------------------------------------------------------------
+# Block-page detection
+# ---------------------------------------------------------------------------
+
+# Markers that indicate a block or challenge page even on a 2xx response.
+# Deliberately narrow: generic words such as "captcha" or "challenge" appear in
+# ordinary articles, so they only count when the status code is already an error.
+# A reCAPTCHA widget marker ("g-recaptcha") is NOT here: it appears on ordinary
+# login and contact forms and would flag healthy pages.
+_STRONG_BLOCK_MARKERS = (
+    "verify you are human",
+    "cf-browser-verification",
+    "our systems have detected unusual traffic",
+    "are you a robot",
+    "unusual traffic from your computer network",
+)
+
+
+class BlockedError(Exception):
+    """Raised when a site answers with a block, rate-limit or challenge page.
+
+    The scheduler reacts by stopping requests to that site for a cool-off period
+    instead of retrying.
+    """
+
+    def __init__(self, url: str, status: int) -> None:
+        super().__init__(f"blocked by {url} (status {status})")
+        self.url = url
+        self.status = status
+
+
+# ---------------------------------------------------------------------------
 # Response container
 # ---------------------------------------------------------------------------
 
@@ -231,6 +262,18 @@ class HttpTransport:
                     )
                     last_response = response
 
+                    # Stop on any block. A plain 429/503 still gets the normal
+                    # back-off retries; once retries are used up, or as soon
+                    # as the body is a clear challenge page, we raise instead
+                    # of carrying on against a site telling us to go away.
+                    final = (
+                        resp.status not in _RETRYABLE_STATUSES
+                        or attempt >= _MAX_RETRIES
+                        or has_strong_block_marker(response.html)
+                    )
+                    if final and is_block_page(response.status, response.html):
+                        raise BlockedError(response.url, response.status)
+
                     if resp.status not in _RETRYABLE_STATUSES:
                         # Success (or a permanent error) — stop retrying
                         return response
@@ -352,3 +395,25 @@ class HttpTransport:
             "cf-browser-verification",
         )
         return any(ind in lower for ind in indicators)
+
+
+def is_block_page(status: int, html: str) -> bool:
+    """Return True if a response looks like a block, rate-limit or challenge page.
+
+    - 429 and 403 are always treated as a block.
+    - Other error statuses (>= 400) are a block when the body carries any
+      challenge indicator (HttpTransport.detect_bot_challenge).
+    - A successful status is a block only when a strong marker is present, so
+      ordinary pages that merely mention a captcha are not flagged.
+    """
+    if status in (403, 429):
+        return True
+    if status >= 400 and HttpTransport.detect_bot_challenge(html):
+        return True
+    return has_strong_block_marker(html)
+
+
+def has_strong_block_marker(html: str) -> bool:
+    """True if the page contains an unambiguous challenge/block marker."""
+    lower = html.lower()
+    return any(marker in lower for marker in _STRONG_BLOCK_MARKERS)

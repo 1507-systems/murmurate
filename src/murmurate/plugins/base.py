@@ -33,6 +33,13 @@ class SitePlugin(ABC):
     one the persona decides to visit.
     """
 
+    # Non-empty when automated access to the target site conflicts with the
+    # site's published rules (robots.txt or terms of use). Such plugins are
+    # skipped by the registry unless the operator explicitly opts in via the
+    # ``allow_site_rule_conflicts`` config flag. The string is the reason and
+    # is shown in plugin info.
+    site_rules_conflict: str = ""
+
     @property
     @abstractmethod
     def name(self) -> str:

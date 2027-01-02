@@ -106,6 +106,9 @@ class PluginConfig:
         "google", "duckduckgo", "youtube", "amazon", "reddit", "wikipedia"
     ])
     disabled: list[str] = field(default_factory=lambda: ["bing"])
+    # Plugins whose target site forbids automated access (see each plugin's
+    # site_rules_conflict) stay off unless this is set to true. Off by default.
+    allow_site_rule_conflicts: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -230,6 +233,12 @@ def _build_plugin(raw: dict) -> PluginConfig:
     return PluginConfig(
         enabled=raw.get("enabled", defaults.enabled),
         disabled=raw.get("disabled", defaults.disabled),
+        # Only a real TOML boolean turns the opt-in on (the string "false" must not)
+        allow_site_rule_conflicts=(
+            raw.get("allow_site_rule_conflicts") is True
+            if "allow_site_rule_conflicts" in raw
+            else defaults.allow_site_rule_conflicts
+        ),
     )
 
 

@@ -223,6 +223,11 @@ class BingPlugin(SitePlugin):
     conservative enough to avoid triggering Bing's automated-traffic detection.
     """
 
+    # Disabled by default: robots.txt disallows /search for automated clients, and the terms of use restrict automated querying.
+    site_rules_conflict = (
+        "robots.txt disallows /search for automated clients, and the terms of use restrict automated querying."
+    )
+
     @property
     def name(self) -> str:
         return "bing"
