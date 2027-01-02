@@ -217,6 +217,27 @@ class StateDB:
             return None
         return dict(row)
 
+    async def get_recent_session_ages(self, window_seconds: float = 3600.0) -> list[float]:
+        """Return how many seconds ago each session started, for sessions that
+        started within the last *window_seconds* (oldest first)."""
+        from datetime import timedelta
+        now = datetime.now(UTC)
+        threshold = (now - timedelta(seconds=window_seconds)).isoformat()
+        cursor = await self._execute(
+            "SELECT started_at FROM sessions WHERE started_at >= ? ORDER BY started_at",
+            (threshold,),
+        )
+        ages: list[float] = []
+        for row in await cursor.fetchall():
+            try:
+                started = datetime.fromisoformat(row[0])
+            except (TypeError, ValueError):
+                continue
+            if started.tzinfo is None:
+                started = started.replace(tzinfo=UTC)
+            ages.append(max(0.0, (now - started).total_seconds()))
+        return ages
+
     async def get_session_history(self, limit: int = 50) -> list[dict]:
         """Return up to *limit* sessions ordered by started_at descending (newest first)."""
         cursor = await self._execute(

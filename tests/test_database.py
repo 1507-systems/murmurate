@@ -197,3 +197,16 @@ async def test_session_history_default_limit(db):
 
     history = await db.get_session_history()
     assert len(history) == 10
+
+
+async def test_get_recent_session_ages_only_returns_last_window(db):
+    """Only sessions that started inside the window are returned, as ages in seconds."""
+    await db.log_session_start("s1", "p", "plug", "http", "m")
+    ages = await db.get_recent_session_ages(3600.0)
+    assert len(ages) == 1
+    assert 0.0 <= ages[0] < 5.0
+    await db._execute(
+        "UPDATE sessions SET started_at = '2000-01-01T00:00:00+00:00' WHERE id = 's1'",
+        commit=True,
+    )
+    assert await db.get_recent_session_ages(3600.0) == []

@@ -87,6 +87,7 @@ def _make_scheduler():
     db.log_session_start = AsyncMock()
     db.log_session_complete = AsyncMock()
     db.log_session_failed = AsyncMock()
+    db.get_recent_session_ages = AsyncMock(return_value=[])
 
     # --- Mock timing (no delays in tests) ---
     timing = MagicMock()
@@ -447,3 +448,63 @@ async def test_cooling_site_is_skipped_by_plugin_selection():
         results = await scheduler.run(max_sessions=5)
     assert results == []
     plugin.execute_search.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_third_party_block_cools_that_host_not_the_plugin():
+    """A block from a result site must not switch off the search plugin's own site."""
+    from murmurate.transport.http import BlockedError
+
+    scheduler, plugin, _, db = _make_scheduler()
+    plugin.execute_search = AsyncMock(return_value=[
+        SearchResult(title="a", url="http://other.example/1", snippet="", position=1),
+        SearchResult(title="b", url="http://sub.other.example/2", snippet="", position=2),
+        SearchResult(title="c", url="http://test.com/3", snippet="", position=3),
+    ])
+    plugin.browse_result = AsyncMock(side_effect=[
+        BlockedError("http://other.example/1", 403),
+        BrowseAction(
+            url_visited="http://test.com/3", dwell_time_s=1.0, links_found=[],
+            content_snippets=[], status_code=200,
+        ),
+    ])
+
+    results = await scheduler.run(max_sessions=1)
+
+    assert len(results) == 1
+    assert not scheduler._plugin_cooling_off(plugin)
+    assert scheduler._host_cooling_off("http://other.example/x")
+    assert scheduler._host_cooling_off("http://sub.other.example/x")
+    assert not scheduler._host_cooling_off("http://test.com/x")
+    # The blocked host's later result was skipped, not fetched
+    assert plugin.browse_result.await_count == 2
+    db.log_session_failed.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_first_party_block_during_browse_cools_plugin_domains():
+    from murmurate.transport.http import BlockedError
+
+    scheduler, plugin, _, _ = _make_scheduler()
+    plugin.browse_result = AsyncMock(side_effect=BlockedError("http://www.test.com/1", 403))
+    await scheduler.run(max_sessions=1)
+    assert scheduler._plugin_cooling_off(plugin)
+
+
+@pytest.mark.asyncio
+async def test_hourly_cap_survives_restart_via_state_db():
+    """Sessions already recorded in the last hour count against the cap after a restart."""
+    scheduler, _plugin, _, db = _make_scheduler()
+    clock = _FakeClock()
+    scheduler._clock = clock
+    clock.now = 10_000.0
+    # 8 sessions started 100..800 seconds ago
+    db.get_recent_session_ages = AsyncMock(return_value=[800.0 - 100 * i for i in range(8)])
+    starts: list[float] = []
+    db.log_session_start = AsyncMock(side_effect=lambda *a, **k: starts.append(clock.now))
+
+    with patch("murmurate.scheduler.scheduler.asyncio.sleep", new=clock.sleep):
+        await scheduler.run(max_sessions=1)
+
+    # Oldest seeded start was 800 s ago, so the next slot opens 2800 s from now
+    assert starts and starts[0] >= 10_000.0 + 2800.0 - 1.0

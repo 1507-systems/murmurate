@@ -24,6 +24,7 @@ from collections import deque
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from murmurate.config import MurmurateConfig
 from murmurate.database import StateDB
@@ -103,6 +104,8 @@ class Scheduler:
         self._clock = clock
         # Start times (clock seconds) of recent sessions, for the hourly cap
         self._session_starts: deque[float] = deque()
+        # Whether _session_starts has been seeded from the state database
+        self._starts_seeded = False
         # domain -> clock time until which it must not be contacted
         self._domain_blocked_until: dict[str, float] = {}
         # domain -> consecutive block count (drives the doubling cool-off)
@@ -136,6 +139,7 @@ class Scheduler:
         # _stop_requested will be True and the while-condition exits immediately.
         # We do NOT reset _stop_requested here — a pre-run stop() must be honoured.
         self._running = True
+        await self._seed_session_starts()
 
         results: list[SessionResult] = []
         session_count = 0   # Counts attempts, not just successes
@@ -244,14 +248,23 @@ class Scheduler:
                 # Phase 2: browse — visit the top few results and collect actions
                 actions = []
                 for sr in search_results[:3]:   # Browse up to 3 results per session
+                    if self._host_cooling_off(sr.url):
+                        logger.info("Skipping %s: its site is cooling off", sr.url)
+                        continue
                     try:
                         action = await plugin.browse_result(sr, context, transport)
                         actions.append(action)
                     # Plugin code boundary: any failure browsing one result is non-fatal —
                     # log and continue with the remaining results.
-                    except BlockedError:
-                        # A block ends the session and starts the site cool-off
-                        raise
+                    except BlockedError as blocked:
+                        if self._is_plugin_host(plugin, blocked.url):
+                            # The plugin's own site blocked us: end the session
+                            # and start the site cool-off.
+                            raise
+                        # A third-party result site blocked us. Leave that site
+                        # alone, skip this result and keep the plugin running.
+                        self._note_blocked(plugin, blocked)
+                        continue
                     except Exception as exc:  # noqa: BLE001
                         logger.warning("Failed browsing %s: %s", sr.url, exc)
 
@@ -410,23 +423,81 @@ class Scheduler:
             logger.info("Hourly session cap (%d) reached; waiting %.0f s", cap, wait)
             await self._sleep_interruptible(max(wait, 1.0))
 
+    @staticmethod
+    def _host_of(url: str) -> str:
+        """Lower-cased host name of *url* ('' if it cannot be parsed)."""
+        try:
+            return (urlsplit(url).hostname or "").lower()
+        except ValueError:
+            return ""
+
+    @classmethod
+    def _host_matches(cls, host: str, domain: str) -> bool:
+        domain = domain.lower()
+        return bool(host) and (host == domain or host.endswith("." + domain))
+
+    def _is_plugin_host(self, plugin, url: str) -> bool:
+        """True if *url* is on one of the plugin's own domains (or an unparseable URL)."""
+        host = self._host_of(url)
+        if not host:
+            return True
+        return any(self._host_matches(host, d) for d in plugin.domains)
+
+    def _host_cooling_off(self, url: str) -> bool:
+        """True if the host of *url* (or a parent domain of it) is in a block cool-off."""
+        host = self._host_of(url)
+        if not host:
+            return False
+        now = self._clock()
+        return any(
+            until > now and self._host_matches(host, domain)
+            for domain, until in self._domain_blocked_until.items()
+        )
+
     def _plugin_cooling_off(self, plugin) -> bool:
         """True if any of the plugin's domains is in its post-block cool-off."""
         now = self._clock()
         return any(self._domain_blocked_until.get(d, 0.0) > now for d in plugin.domains)
 
-    def _note_blocked(self, plugin, exc: BlockedError) -> None:
-        """Start (or extend) the cool-off for every domain of the blocked plugin."""
+    def _start_cooloff(self, domain: str) -> None:
         now = self._clock()
-        for domain in plugin.domains:
-            count = self._domain_block_count.get(domain, 0) + 1
-            self._domain_block_count[domain] = count
-            cooldown = min(_BLOCK_COOLDOWN_BASE_S * (2 ** (count - 1)), _BLOCK_COOLDOWN_MAX_S)
-            self._domain_blocked_until[domain] = now + cooldown
+        count = self._domain_block_count.get(domain, 0) + 1
+        self._domain_block_count[domain] = count
+        cooldown = min(_BLOCK_COOLDOWN_BASE_S * (2 ** (count - 1)), _BLOCK_COOLDOWN_MAX_S)
+        self._domain_blocked_until[domain] = now + cooldown
+
+    def _note_blocked(self, plugin, exc: BlockedError) -> None:
+        """Start (or extend) the cool-off for the site that actually blocked us.
+
+        If the blocking URL is on one of the plugin's own domains, every domain
+        of the plugin cools off. If it is a third-party site (a search result),
+        only that host cools off and the plugin is left running.
+        """
+        if self._is_plugin_host(plugin, exc.url):
+            cooled = list(plugin.domains)
+        else:
+            cooled = [self._host_of(exc.url)]
+        for domain in cooled:
+            self._start_cooloff(domain)
         logger.warning(
             "Block page from %s (status %s); leaving %s alone for a cool-off period",
-            exc.url, exc.status, ", ".join(plugin.domains),
+            exc.url, exc.status, ", ".join(cooled),
         )
+
+    async def _seed_session_starts(self) -> None:
+        """Load sessions that started in the last hour from the state database.
+
+        The daemon is restarted automatically after a crash; without this the
+        hourly cap would start from zero on every restart.
+        """
+        if self._starts_seeded:
+            return
+        self._starts_seeded = True
+        ages = await self._db.get_recent_session_ages(_WINDOW_S)
+        now = self._clock()
+        seeded = sorted(now - float(a) for a in ages)
+        self._session_starts.extendleft(reversed(seeded))
+        self._session_starts = deque(sorted(self._session_starts))
 
     def _select_transport(self, preferred: TransportType) -> TransportType:
         """Choose a transport based on plugin preference and configured ratio.

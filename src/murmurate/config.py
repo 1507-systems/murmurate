@@ -233,8 +233,11 @@ def _build_plugin(raw: dict) -> PluginConfig:
     return PluginConfig(
         enabled=raw.get("enabled", defaults.enabled),
         disabled=raw.get("disabled", defaults.disabled),
-        allow_site_rule_conflicts=bool(
-            raw.get("allow_site_rule_conflicts", defaults.allow_site_rule_conflicts)
+        # Only a real TOML boolean turns the opt-in on (the string "false" must not)
+        allow_site_rule_conflicts=(
+            raw.get("allow_site_rule_conflicts") is True
+            if "allow_site_rule_conflicts" in raw
+            else defaults.allow_site_rule_conflicts
         ),
     )
 

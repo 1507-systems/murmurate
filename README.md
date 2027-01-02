@@ -85,8 +85,8 @@ Google, YouTube, Amazon, Reddit and Bing are **off by default**: automated acces
 
 ## Safety Limits
 
-- At most 8 sessions start in any rolling hour, whatever the configuration says (the configured maximum can only lower this).
-- Every response is checked for a block or challenge page. On a block the session stops and the site is left alone for a cool-off period (6 hours, doubling on repeated blocks up to 24 hours).
+- At most 8 sessions start in any rolling hour, whatever the configuration says (the configured maximum can only lower this). The count is reloaded from the state database on start, so a restart does not reset it.
+- Every response is checked for a block or challenge page. On a block the site that blocked is left alone for a cool-off period (a block from the search site itself also ends the session; a block from a result site only skips that site) (6 hours, doubling on repeated blocks up to 24 hours).
 
 ## Custom Plugins
 

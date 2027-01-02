@@ -429,3 +429,10 @@ def test_opt_in_flag_defaults_to_false_in_config(tmp_path):
     assert MurmurateConfig().plugin.allow_site_rule_conflicts is False
     (tmp_path / "config.toml").write_text("[plugin]\nallow_site_rule_conflicts = true\n")
     assert load_config(tmp_path).plugin.allow_site_rule_conflicts is True
+
+
+def test_allow_site_rule_conflicts_requires_a_real_boolean(tmp_path):
+    from murmurate.config import load_config
+
+    (tmp_path / "config.toml").write_text('[plugin]\nallow_site_rule_conflicts = "false"\n')
+    assert load_config(tmp_path).plugin.allow_site_rule_conflicts is False

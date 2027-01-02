@@ -583,11 +583,16 @@ def plugins_list():
 
 @plugins.command("info")
 @click.argument("name")
-def plugins_info(name):
+@click.option("--config-dir", type=click.Path(exists=False), default=None)
+def plugins_info(name, config_dir):
     """Show plugin details."""
+    from murmurate.config import load_config, resolve_config_dir
     from murmurate.plugins.registry import PluginRegistry
 
-    registry = PluginRegistry()
+    config = load_config(resolve_config_dir(Path(config_dir) if config_dir else None))
+    registry = PluginRegistry(
+        allow_site_rule_conflicts=config.plugin.allow_site_rule_conflicts
+    )
     registry.load_bundled()
 
     info = registry.get_plugin_info(name)
