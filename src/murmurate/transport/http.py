@@ -40,10 +40,12 @@ from murmurate.models import FingerprintProfile
 # Markers that indicate a block or challenge page even on a 2xx response.
 # Deliberately narrow: generic words such as "captcha" or "challenge" appear in
 # ordinary articles, so they only count when the status code is already an error.
+# A reCAPTCHA widget marker ("g-recaptcha") is NOT here: it appears on ordinary
+# login and contact forms and would flag healthy pages.
 _STRONG_BLOCK_MARKERS = (
     "verify you are human",
     "cf-browser-verification",
-    "g-recaptcha",
+    "our systems have detected unusual traffic",
     "are you a robot",
     "unusual traffic from your computer network",
 )

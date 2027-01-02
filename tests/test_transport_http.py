@@ -310,3 +310,24 @@ async def test_get_returns_ordinary_page_that_mentions_captcha():
             assert resp.status == 200
     finally:
         await transport.stop()
+
+
+@pytest.mark.asyncio
+async def test_get_returns_page_with_recaptcha_form_widget():
+    """A normal page that embeds a reCAPTCHA widget is not a block page."""
+    transport = HttpTransport()
+    await transport.start()
+    try:
+        with aioresponses() as m:
+            m.get("http://example.com", status=200, body='<form><div class="g-recaptcha"></div></form>')
+            resp = await transport.get("http://example.com", _make_fingerprint())
+        assert resp.status == 200
+    finally:
+        await transport.stop()
+
+
+def test_is_block_page_detects_unusual_traffic_notice():
+    from murmurate.transport.http import is_block_page
+
+    assert is_block_page(200, "<p>Our systems have detected unusual traffic from your network</p>")
+    assert not is_block_page(200, '<div class="g-recaptcha"></div>')
