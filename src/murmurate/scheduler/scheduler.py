@@ -416,10 +416,17 @@ class Scheduler:
             now = self._clock()
             while self._session_starts and now - self._session_starts[0] >= _WINDOW_S:
                 self._session_starts.popleft()
-            if len(self._session_starts) < cap:
+            # Count from the state database too, on every pass: another
+            # process sharing the same database may have started sessions
+            # that this process's in-memory record does not know about.
+            db_ages = await self._db.get_recent_session_ages(_WINDOW_S)
+            db_starts = sorted(now - float(a) for a in db_ages)
+            mem_starts = list(self._session_starts)
+            counted = db_starts if len(db_starts) > len(mem_starts) else mem_starts
+            if len(counted) < cap:
                 self._session_starts.append(now)
                 return
-            wait = _WINDOW_S - (now - self._session_starts[0])
+            wait = _WINDOW_S - (now - counted[0])
             logger.info("Hourly session cap (%d) reached; waiting %.0f s", cap, wait)
             await self._sleep_interruptible(max(wait, 1.0))
 

@@ -499,7 +499,12 @@ async def test_hourly_cap_survives_restart_via_state_db():
     scheduler._clock = clock
     clock.now = 10_000.0
     # 8 sessions started 100..800 seconds ago
-    db.get_recent_session_ages = AsyncMock(return_value=[800.0 - 100 * i for i in range(8)])
+    seeded_starts = [clock.now - (800.0 - 100 * i) for i in range(8)]
+
+    async def ages(window):
+        return [clock.now - t for t in seeded_starts if clock.now - t < window]
+
+    db.get_recent_session_ages = AsyncMock(side_effect=ages)
     starts: list[float] = []
     db.log_session_start = AsyncMock(side_effect=lambda *a, **k: starts.append(clock.now))
 
@@ -507,4 +512,32 @@ async def test_hourly_cap_survives_restart_via_state_db():
         await scheduler.run(max_sessions=1)
 
     # Oldest seeded start was 800 s ago, so the next slot opens 2800 s from now
+    assert starts and starts[0] >= 10_000.0 + 2800.0 - 1.0
+
+
+@pytest.mark.asyncio
+async def test_hourly_cap_counts_sessions_started_by_another_process():
+    """Starts written to the shared state DB after this process began count too."""
+    scheduler, _plugin, _, db = _make_scheduler()
+    clock = _FakeClock()
+    scheduler._clock = clock
+    clock.now = 10_000.0
+    # First call (seed) sees nothing; later calls see 8 starts from another process.
+    t0 = clock.now
+    other_starts = [t0 - 800.0 + 100 * i for i in range(8)]
+    calls = {"n": 0}
+
+    async def ages(window):
+        calls["n"] += 1
+        if calls["n"] == 1:  # seed: nothing yet
+            return []
+        return [clock.now - t for t in other_starts if clock.now - t < window]
+
+    db.get_recent_session_ages = AsyncMock(side_effect=ages)
+    starts: list[float] = []
+    db.log_session_start = AsyncMock(side_effect=lambda *a, **k: starts.append(clock.now))
+
+    with patch("murmurate.scheduler.scheduler.asyncio.sleep", new=clock.sleep):
+        await scheduler.run(max_sessions=1)
+
     assert starts and starts[0] >= 10_000.0 + 2800.0 - 1.0

@@ -114,6 +114,12 @@ def run(sessions, config_dir, log_format):
     config = load_config(config_path)
     setup_logging(log_file=None, level="INFO", json_format=(log_format == "json"))
 
+    # A second runner would double the hourly session rate; refuse while the daemon runs.
+    from murmurate.daemon.lifecycle import check_already_running
+    if check_already_running(config_path / "murmurate.pid"):
+        click.echo("Daemon already running. Use 'murmurate stop' first.")
+        sys.exit(1)
+
     asyncio.run(_run_sessions(config, config_path, sessions))
 
 

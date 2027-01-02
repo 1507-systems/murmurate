@@ -195,7 +195,7 @@ class PluginRegistry:
     def _conflicts_with_site_rules(self, plugin: SitePlugin) -> bool:
         """True if the plugin declares a site-rule conflict and the opt-in flag is off."""
         reason = getattr(plugin, "site_rules_conflict", "")
-        return bool(isinstance(reason, str) and reason) and not self._allow_site_rule_conflicts
+        return bool(reason) and not self._allow_site_rule_conflicts
 
     def get_plugin(self, name: str) -> SitePlugin | None:
         """Return the plugin instance for the given name, or None."""
