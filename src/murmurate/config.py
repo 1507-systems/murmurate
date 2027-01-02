@@ -106,6 +106,9 @@ class PluginConfig:
         "google", "duckduckgo", "youtube", "amazon", "reddit", "wikipedia"
     ])
     disabled: list[str] = field(default_factory=lambda: ["bing"])
+    # Plugins whose target site forbids automated access (see each plugin's
+    # site_rules_conflict) stay off unless this is set to true. Off by default.
+    allow_site_rule_conflicts: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -230,6 +233,9 @@ def _build_plugin(raw: dict) -> PluginConfig:
     return PluginConfig(
         enabled=raw.get("enabled", defaults.enabled),
         disabled=raw.get("disabled", defaults.disabled),
+        allow_site_rule_conflicts=bool(
+            raw.get("allow_site_rule_conflicts", defaults.allow_site_rule_conflicts)
+        ),
     )
 
 

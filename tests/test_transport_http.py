@@ -116,18 +116,18 @@ async def test_backoff_on_503():
 
 @pytest.mark.asyncio
 async def test_max_retries_exhausted_returns_last_response():
-    """After max retries all fail, the last non-success response is returned."""
+    """After max retries all fail with a plain 503, the last response is returned."""
     transport = HttpTransport()
     await transport.start()
     try:
         with aioresponses() as m:
             # Exhaust all 3 retry attempts
-            m.get("http://example.com", status=429)
-            m.get("http://example.com", status=429)
-            m.get("http://example.com", status=429)
-            m.get("http://example.com", status=429)
+            m.get("http://example.com", status=503)
+            m.get("http://example.com", status=503)
+            m.get("http://example.com", status=503)
+            m.get("http://example.com", status=503)
             resp = await transport.get("http://example.com", _make_fingerprint())
-            assert resp.status == 429
+            assert resp.status == 503
     finally:
         await transport.stop()
 
@@ -233,3 +233,80 @@ def test_extract_text_skips_blank_paragraphs():
     snippets = HttpTransport.extract_text(html)
     assert "Real content." in snippets
     assert not any(s.strip() == "" for s in snippets)
+
+
+# ---------------------------------------------------------------------------
+# Block-page handling: the check is wired into get()
+# ---------------------------------------------------------------------------
+
+def test_is_block_page_statuses_and_markers():
+    from murmurate.transport.http import is_block_page
+
+    assert is_block_page(403, "<html>Forbidden</html>")
+    assert is_block_page(429, "")
+    assert is_block_page(503, "<div>Please solve this CAPTCHA</div>")
+    assert is_block_page(200, "<div>Please verify you are human</div>")
+    # A plain 503 without a challenge, and ordinary pages that merely mention
+    # a captcha or a challenge, are not block pages
+    assert not is_block_page(503, "<html>Service unavailable</html>")
+    assert not is_block_page(200, "<p>A CAPTCHA is a challenge-response test.</p>")
+
+
+@pytest.mark.asyncio
+async def test_get_raises_blocked_on_403():
+    from murmurate.transport.http import BlockedError
+
+    transport = HttpTransport()
+    await transport.start()
+    try:
+        with aioresponses() as m:
+            m.get("http://example.com", status=403, body="nope")
+            with pytest.raises(BlockedError) as excinfo:
+                await transport.get("http://example.com", _make_fingerprint())
+            assert excinfo.value.status == 403
+    finally:
+        await transport.stop()
+
+
+@pytest.mark.asyncio
+async def test_get_raises_blocked_on_challenge_page_with_200():
+    from murmurate.transport.http import BlockedError
+
+    transport = HttpTransport()
+    await transport.start()
+    try:
+        with aioresponses() as m:
+            m.get("http://example.com", status=200, body="<div>verify you are human</div>")
+            with pytest.raises(BlockedError):
+                await transport.get("http://example.com", _make_fingerprint())
+    finally:
+        await transport.stop()
+
+
+@pytest.mark.asyncio
+async def test_get_raises_blocked_when_429_persists():
+    from murmurate.transport.http import BlockedError
+
+    transport = HttpTransport()
+    await transport.start()
+    try:
+        with aioresponses() as m:
+            for _ in range(4):
+                m.get("http://example.com", status=429)
+            with pytest.raises(BlockedError):
+                await transport.get("http://example.com", _make_fingerprint())
+    finally:
+        await transport.stop()
+
+
+@pytest.mark.asyncio
+async def test_get_returns_ordinary_page_that_mentions_captcha():
+    transport = HttpTransport()
+    await transport.start()
+    try:
+        with aioresponses() as m:
+            m.get("http://example.com", status=200, body="<p>About the captcha test</p>")
+            resp = await transport.get("http://example.com", _make_fingerprint())
+            assert resp.status == 200
+    finally:
+        await transport.stop()

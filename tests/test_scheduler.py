@@ -314,3 +314,136 @@ async def test_machine_id_populated():
 
     assert len(results) == 1
     assert results[0].machine_id  # non-empty string
+
+
+# ---------------------------------------------------------------------------
+# Safety limits: hard hourly cap, full delays, block cool-off
+# ---------------------------------------------------------------------------
+
+class _FakeClock:
+    """Deterministic clock; patched sleep advances it instead of waiting."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+        self.slept = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.now += seconds
+        self.slept += seconds
+
+
+@pytest.mark.asyncio
+async def test_hourly_cap_is_enforced_even_with_zero_delay():
+    """With no timing delay at all, no rolling hour may contain more than 8 starts."""
+    scheduler, _plugin, _, db = _make_scheduler()
+    clock = _FakeClock()
+    scheduler._clock = clock
+    # A misconfigured maximum must not raise the ceiling
+    scheduler._config.scheduler.sessions_per_hour_max = 60
+
+    starts: list[float] = []
+
+    async def record_start(*args, **kwargs):
+        starts.append(clock.now)
+
+    db.log_session_start = AsyncMock(side_effect=record_start)
+
+    with patch("murmurate.scheduler.scheduler.asyncio.sleep", new=clock.sleep):
+        results = await scheduler.run(max_sessions=30)
+
+    assert len(results) == 30
+    for i, t in enumerate(starts):
+        in_window = [s for s in starts if t <= s < t + 3600]
+        assert len(in_window) <= 8, f"{len(in_window)} sessions within one hour of start {i}"
+    # 30 sessions at 8 per hour need more than 3 full hours of waiting
+    assert clock.slept >= 3 * 3600
+
+
+@pytest.mark.asyncio
+async def test_configured_cap_below_hard_cap_is_respected():
+    scheduler, _plugin, _, db = _make_scheduler()
+    clock = _FakeClock()
+    scheduler._clock = clock
+    scheduler._config.scheduler.sessions_per_hour_max = 3
+    starts: list[float] = []
+    db.log_session_start = AsyncMock(side_effect=lambda *a, **k: starts.append(clock.now))
+
+    with patch("murmurate.scheduler.scheduler.asyncio.sleep", new=clock.sleep):
+        await scheduler.run(max_sessions=10)
+
+    for t in starts:
+        assert len([s for s in starts if t <= s < t + 3600]) <= 3
+
+
+@pytest.mark.asyncio
+async def test_full_delay_is_waited_not_capped_at_sixty_seconds():
+    """A 10-minute delay must be waited in full (in slices), not cut to 60 s."""
+    scheduler, _plugin, _, _ = _make_scheduler()
+    clock = _FakeClock()
+    scheduler._clock = clock
+    scheduler._timing.next_delay.return_value = 600.0
+
+    with patch("murmurate.scheduler.scheduler.asyncio.sleep", new=clock.sleep):
+        await scheduler.run(max_sessions=1)
+
+    assert clock.slept == pytest.approx(600.0)
+
+
+@pytest.mark.asyncio
+async def test_block_page_stops_site_and_starts_cooloff():
+    """A BlockedError fails the session and the site is left alone afterwards."""
+    from murmurate.transport.http import BlockedError
+
+    scheduler, plugin, _registry, db = _make_scheduler()
+    clock = _FakeClock()
+    scheduler._clock = clock
+    plugin.execute_search = AsyncMock(side_effect=BlockedError("http://test.com/", 403))
+
+    results = await scheduler.run(max_sessions=1)
+
+    assert results == []
+    db.log_session_failed.assert_called_once()
+    assert scheduler._plugin_cooling_off(plugin)
+    # Still cooling a few hours later, free again after the cool-off
+    clock.now += 3 * 3600
+    assert scheduler._plugin_cooling_off(plugin)
+    clock.now += 4 * 3600
+    assert not scheduler._plugin_cooling_off(plugin)
+
+
+@pytest.mark.asyncio
+async def test_block_during_browse_is_not_swallowed():
+    from murmurate.transport.http import BlockedError
+
+    scheduler, plugin, _, db = _make_scheduler()
+    plugin.browse_result = AsyncMock(side_effect=BlockedError("http://test.com/1", 429))
+
+    results = await scheduler.run(max_sessions=1)
+
+    assert results == []
+    db.log_session_failed.assert_called_once()
+    assert scheduler._plugin_cooling_off(plugin)
+
+
+@pytest.mark.asyncio
+async def test_cooling_site_is_skipped_by_plugin_selection():
+    scheduler, plugin, registry, _ = _make_scheduler()
+    scheduler._domain_blocked_until["test.com"] = scheduler._clock() + 1000
+
+    count = 0
+
+    def enabled():
+        nonlocal count
+        count += 1
+        if count > 1:
+            scheduler.stop()
+        return [plugin]
+
+    registry.get_enabled.side_effect = enabled
+    with patch("murmurate.scheduler.scheduler.asyncio.sleep", new=AsyncMock()):
+        results = await scheduler.run(max_sessions=5)
+    assert results == []
+    plugin.execute_search.assert_not_called()

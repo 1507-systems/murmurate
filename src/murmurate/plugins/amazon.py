@@ -280,6 +280,11 @@ class AmazonPlugin(SitePlugin):
     to degrade gracefully rather than throw errors on unexpected structure.
     """
 
+    # Disabled by default: the conditions of use prohibit robots and other automated data gathering, and robots.txt restricts automated access to many paths.
+    site_rules_conflict = (
+        "the conditions of use prohibit robots and other automated data gathering, and robots.txt restricts automated access to many paths."
+    )
+
     @property
     def name(self) -> str:
         return "amazon"

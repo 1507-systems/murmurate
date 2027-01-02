@@ -205,7 +205,9 @@ async def _run_with_api(config, config_dir: Path, host: str, port: int, token: s
 
     personas = load_all_personas(config_dir / "personas")
 
-    registry = PluginRegistry()
+    registry = PluginRegistry(
+        allow_site_rule_conflicts=config.plugin.allow_site_rule_conflicts
+    )
     registry.load_bundled()
     registry.load_user_plugins(config_dir / "plugins")
 
@@ -296,7 +298,9 @@ async def _run_sessions(config, config_dir: Path, max_sessions: int | None) -> N
         click.echo("No personas found. Use 'murmurate personas add' to create one.")
         return
 
-    registry = PluginRegistry()
+    registry = PluginRegistry(
+        allow_site_rule_conflicts=config.plugin.allow_site_rule_conflicts
+    )
     registry.load_bundled()
     registry.load_user_plugins(config_dir / "plugins")
 
@@ -383,7 +387,9 @@ async def _run_api_only(config, config_dir: Path, host: str, port: int, token: s
     db = StateDB(config_dir / "state.db")
     await db.initialize()
 
-    registry = PluginRegistry()
+    registry = PluginRegistry(
+        allow_site_rule_conflicts=config.plugin.allow_site_rule_conflicts
+    )
     registry.load_bundled()
     registry.load_user_plugins(config_dir / "plugins")
 

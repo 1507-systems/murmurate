@@ -19,6 +19,9 @@ import asyncio
 import logging
 import random
 import socket
+import time
+from collections import deque
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -30,12 +33,24 @@ from murmurate.persona.evolution import evolve_topic_tree, extract_subtopics
 from murmurate.plugins.registry import PluginRegistry
 from murmurate.scheduler.rate_limiter import RateLimiter
 from murmurate.scheduler.timing import TimingModel
+from murmurate.transport.http import BlockedError
 
 # TYPE_CHECKING guard keeps the import cost to zero when running without the API
 if TYPE_CHECKING:
     from murmurate.api.events import EventBus
 
 logger = logging.getLogger(__name__)
+
+# Absolute ceiling on session starts in any rolling hour. Configuration can only
+# lower it, never raise it.
+HARD_MAX_SESSIONS_PER_HOUR = 8
+_WINDOW_S = 3600.0
+# Longest single sleep, so stop() stays responsive during long waits.
+_MAX_SLEEP_S = 60.0
+# How long a site is left alone after it answers with a block page. Doubles on
+# each consecutive block, up to the maximum.
+_BLOCK_COOLDOWN_BASE_S = 6 * 3600.0
+_BLOCK_COOLDOWN_MAX_S = 24 * 3600.0
 
 
 class Scheduler:
@@ -64,6 +79,7 @@ class Scheduler:
         rate_limiter: RateLimiter,
         persona_engine: PersonaEngine | None = None,
         event_bus: "EventBus | None" = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._config = config
         self._personas = personas
@@ -82,6 +98,15 @@ class Scheduler:
         self._machine_id = socket.gethostname()
         # Optional — if set, session lifecycle events are broadcast over SSE
         self._event_bus = event_bus
+        # Monotonic clock (injectable for tests) used for the hourly cap and
+        # the per-domain block cool-off.
+        self._clock = clock
+        # Start times (clock seconds) of recent sessions, for the hourly cap
+        self._session_starts: deque[float] = deque()
+        # domain -> clock time until which it must not be contacted
+        self._domain_blocked_until: dict[str, float] = {}
+        # domain -> consecutive block count (drives the doubling cool-off)
+        self._domain_block_count: dict[str, int] = {}
 
     # ------------------------------------------------------------------
     # Public API
@@ -130,8 +155,11 @@ class Scheduler:
                 continue
 
             if delay > 0:
-                # Cap individual sleeps at 60 s so that stop() is responsive
-                await asyncio.sleep(min(delay, 60))
+                # Wait the FULL delay, in slices of at most 60 s so that stop()
+                # stays responsive. (Capping the delay itself at 60 s would
+                # turn a multi-minute wait into one minute and multiply the
+                # session rate.)
+                await self._sleep_interruptible(delay)
 
             # Check again after sleeping — stop() may have been called while we waited
             if not self._running or self._stop_requested:
@@ -141,7 +169,9 @@ class Scheduler:
             persona = random.choice(self._personas)
 
             # --- Pick plugin ---
-            plugins = self._registry.get_enabled()
+            plugins = [
+                p for p in self._registry.get_enabled() if not self._plugin_cooling_off(p)
+            ]
             if not plugins:
                 logger.warning("No enabled plugins available; sleeping 60 s")
                 await asyncio.sleep(60)
@@ -157,6 +187,11 @@ class Scheduler:
                     break
             if rate_limited:
                 continue
+
+            # --- Hard hourly cap: wait until a slot opens in the rolling hour ---
+            await self._wait_for_session_slot()
+            if not self._running or self._stop_requested:
+                break
 
             # --- Choose transport based on plugin preference and config ratio ---
             transport_type = self._select_transport(plugin.preferred_transport)
@@ -214,6 +249,9 @@ class Scheduler:
                         actions.append(action)
                     # Plugin code boundary: any failure browsing one result is non-fatal —
                     # log and continue with the remaining results.
+                    except BlockedError:
+                        # A block ends the session and starts the site cool-off
+                        raise
                     except Exception as exc:  # noqa: BLE001
                         logger.warning("Failed browsing %s: %s", sr.url, exc)
 
@@ -260,6 +298,8 @@ class Scheduler:
                     result.total_duration_s,
                 )
                 self._registry.record_success(plugin.name)
+                for domain in plugin.domains:
+                    self._domain_block_count.pop(domain, None)
                 results.append(result)
 
                 logger.info(
@@ -285,6 +325,8 @@ class Scheduler:
                     })
 
             except Exception as exc:
+                if isinstance(exc, BlockedError):
+                    self._note_blocked(plugin, exc)
                 logger.exception("Session %s failed", session.session_id[:8])
                 await self._db.log_session_failed(session.session_id, str(exc))
                 self._registry.record_failure(plugin.name)
@@ -335,6 +377,56 @@ class Scheduler:
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
+
+    async def _sleep_interruptible(self, seconds: float) -> None:
+        """Sleep for *seconds* in slices of at most 60 s, exiting early on stop()."""
+        remaining = seconds
+        while remaining > 0 and self._running and not self._stop_requested:
+            chunk = min(remaining, _MAX_SLEEP_S)
+            await asyncio.sleep(chunk)
+            remaining -= chunk
+
+    def _hourly_cap(self) -> int:
+        """Effective sessions-per-hour cap: the configured maximum, never above the hard cap."""
+        configured = self._config.scheduler.sessions_per_hour_max
+        return max(1, min(int(configured), HARD_MAX_SESSIONS_PER_HOUR))
+
+    async def _wait_for_session_slot(self) -> None:
+        """Block until fewer than the hourly cap of sessions started in the last hour,
+        then record this session's start.
+
+        This is a hard limit that does not depend on the timing model, so a
+        timing bug, a burst, or a restart of the loop cannot exceed it.
+        """
+        cap = self._hourly_cap()
+        while self._running and not self._stop_requested:
+            now = self._clock()
+            while self._session_starts and now - self._session_starts[0] >= _WINDOW_S:
+                self._session_starts.popleft()
+            if len(self._session_starts) < cap:
+                self._session_starts.append(now)
+                return
+            wait = _WINDOW_S - (now - self._session_starts[0])
+            logger.info("Hourly session cap (%d) reached; waiting %.0f s", cap, wait)
+            await self._sleep_interruptible(max(wait, 1.0))
+
+    def _plugin_cooling_off(self, plugin) -> bool:
+        """True if any of the plugin's domains is in its post-block cool-off."""
+        now = self._clock()
+        return any(self._domain_blocked_until.get(d, 0.0) > now for d in plugin.domains)
+
+    def _note_blocked(self, plugin, exc: BlockedError) -> None:
+        """Start (or extend) the cool-off for every domain of the blocked plugin."""
+        now = self._clock()
+        for domain in plugin.domains:
+            count = self._domain_block_count.get(domain, 0) + 1
+            self._domain_block_count[domain] = count
+            cooldown = min(_BLOCK_COOLDOWN_BASE_S * (2 ** (count - 1)), _BLOCK_COOLDOWN_MAX_S)
+            self._domain_blocked_until[domain] = now + cooldown
+        logger.warning(
+            "Block page from %s (status %s); leaving %s alone for a cool-off period",
+            exc.url, exc.status, ", ".join(plugin.domains),
+        )
 
     def _select_transport(self, preferred: TransportType) -> TransportType:
         """Choose a transport based on plugin preference and configured ratio.

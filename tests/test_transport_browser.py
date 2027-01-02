@@ -285,3 +285,21 @@ async def test_navigate_releases_on_exception():
     # Context must have been released despite the exception
     assert pool.available == 1
     await pool.close_all()
+
+
+@pytest.mark.asyncio
+async def test_navigate_raises_blocked_on_challenge_page():
+    """navigate() must stop on a block page and still release its context."""
+    from murmurate.transport.browser import BrowserTransport
+    from murmurate.transport.http import BlockedError
+
+    browser, _mock_ctx, mock_page = _mock_browser_for_pool()
+    mock_page.content = AsyncMock(return_value="<div>Please verify you are human</div>")
+    pool = BrowserPool(browser, max_size=3)
+    transport = BrowserTransport(pool)
+
+    with pytest.raises(BlockedError):
+        await transport.navigate("http://example.com", _make_fingerprint(), dwell_time_s=0.0)
+
+    assert pool.available == 1
+    await pool.close_all()

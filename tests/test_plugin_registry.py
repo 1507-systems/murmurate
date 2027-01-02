@@ -387,3 +387,45 @@ def test_get_plugin_info_reflects_disabled_state(registry_with_dummy):
 
 def test_get_plugin_info_unknown_returns_none(registry):
     assert registry.get_plugin_info("does_not_exist") is None
+
+
+# ---------------------------------------------------------------------------
+# Site-rule conflicts: off by default, opt in with a flag
+# ---------------------------------------------------------------------------
+
+CONFLICTING = {"google", "bing", "youtube", "reddit", "amazon"}
+
+
+def test_conflicting_plugins_declare_a_reason():
+    registry = PluginRegistry(allow_site_rule_conflicts=True)
+    registry.load_bundled()
+    declared = {n for n, p in registry.all_plugins.items() if p.site_rules_conflict}
+    assert declared == CONFLICTING
+    for name in CONFLICTING:
+        assert len(registry.get_plugin(name).site_rules_conflict) > 20
+
+
+def test_conflicting_plugins_are_off_by_default():
+    registry = PluginRegistry()
+    registry.load_bundled()
+    enabled = {p.name for p in registry.get_enabled()}
+    assert enabled.isdisjoint(CONFLICTING)
+    assert {"duckduckgo", "wikipedia"} <= enabled
+    info = registry.get_plugin_info("google")
+    assert info["enabled"] is False
+    assert info["site_rules_conflict"]
+
+
+def test_conflicting_plugins_enabled_with_opt_in_flag():
+    registry = PluginRegistry(allow_site_rule_conflicts=True)
+    registry.load_bundled()
+    enabled = {p.name for p in registry.get_enabled()}
+    assert CONFLICTING <= enabled
+
+
+def test_opt_in_flag_defaults_to_false_in_config(tmp_path):
+    from murmurate.config import MurmurateConfig, load_config
+
+    assert MurmurateConfig().plugin.allow_site_rule_conflicts is False
+    (tmp_path / "config.toml").write_text("[plugin]\nallow_site_rule_conflicts = true\n")
+    assert load_config(tmp_path).plugin.allow_site_rule_conflicts is True

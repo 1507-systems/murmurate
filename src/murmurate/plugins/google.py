@@ -228,6 +228,11 @@ class GooglePlugin(SitePlugin):
     traffic and CAPTCHA-triggers begin well below human-level usage rates.
     """
 
+    # Disabled by default: robots.txt disallows /search for automated clients, and the terms of service prohibit automated access to the service.
+    site_rules_conflict = (
+        "robots.txt disallows /search for automated clients, and the terms of service prohibit automated access to the service."
+    )
+
     @property
     def name(self) -> str:
         return "google"

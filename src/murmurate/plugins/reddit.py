@@ -236,6 +236,11 @@ class RedditPlugin(SitePlugin):
     guidelines for non-API automated access.
     """
 
+    # Disabled by default: robots.txt disallows all paths for automated clients that are not approved, and non-API automated access is against the user agreement.
+    site_rules_conflict = (
+        "robots.txt disallows all paths for automated clients that are not approved, and non-API automated access is against the user agreement."
+    )
+
     @property
     def name(self) -> str:
         return "reddit"
